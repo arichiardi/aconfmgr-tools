@@ -125,7 +125,7 @@ The config lives on a read-only ZFS dataset. Replace all files with the stage
 ```
  zfs set readonly=off <zfs-dataset>
 cd <config-dir>
-cp ~/tmp/aconfmgr-rework/reorganized/*.sh .
+cp <repo>/reorganized/*.sh .
  zfs set readonly=on <zfs-dataset>
 aconfmgr check
 ```
