@@ -56,10 +56,17 @@ function test_reorg_copies_other_files_through() {
   assert_file_contains "$FX/out/05-ignores.sh" "IgnorePath /data/*"
 }
 
-function test_reorg_requires_map_file() {
+function test_reorg_default_map_missing_fails() {
   write_config 'CopyFile /etc/web/app.conf 644'
   "$REORG" -o "$FX/out" "$FX" >/dev/null 2>&1
   assert_exit_code "2"
+}
+
+function test_reorg_uses_default_map_in_config_dir() {
+  printf '20-web|Web|*web*|*http*\n90-misc|Misc|*\n' > "$FX/reorganize.map"
+  write_config 'CopyFile /etc/web/app.conf 644'
+  "$REORG" -o "$FX/out" "$FX" >/dev/null 2>&1
+  assert_file_contains "$FX/out/20-web.sh" "CopyFile /etc/web/app.conf"
 }
 
 function test_reorg_map_file_not_found() {

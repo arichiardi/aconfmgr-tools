@@ -7,7 +7,7 @@
 # into topic files; its non-path-directive lines (packages, filters) stay in
 # 99-unsorted.sh. All other *.sh files are copied through verbatim.
 #
-# Bucketing is defined by a map file (-m), one bucket per line:
+# Bucketing is defined by a map file (-m; default CONFIG_DIR/reorganize.map):
 #   BUCKET|TITLE|GLOB|GLOB|...
 # Fields are '|' separated. Globs are shell patterns matched against the
 # directive path; buckets are tried in order and the first match wins. A
@@ -16,7 +16,7 @@
 #
 # Run this AFTER aconfmgr-prune, so only surviving directives are moved.
 #
-# Usage: aconfmgr-reorganize -m MAPFILE [-o OUTDIR] CONFIG_DIR
+# Usage: aconfmgr-reorganize [-m MAPFILE] [-o OUTDIR] CONFIG_DIR
 #
 set -euo pipefail
 
@@ -35,7 +35,7 @@ done
 
 [[ -z "$config_dir" ]] && { echo "error: CONFIG_DIR required" >&2; exit 2; }
 [[ ! -d "$config_dir" ]] && { echo "error: not a dir: $config_dir" >&2; exit 2; }
-[[ -z "$map_file" ]] && { echo "error: MAPFILE required (-m)" >&2; exit 2; }
+[[ -z "$map_file" ]] && map_file="$config_dir/reorganize.map"
 [[ ! -f "$map_file" ]] && { echo "error: map file not found: $map_file" >&2; exit 2; }
 [[ -z "$output_dir" ]] && output_dir="${config_dir%-pruned}-reorganized"
 

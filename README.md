@@ -44,7 +44,7 @@ Run it after prune, so only surviving directives are moved.
 
 ### Bucket map
 
-Bucketing is defined by a map file passed with `-m`, one bucket per line:
+Bucketing is defined by a map file (`-m`; defaults to `CONFIG_DIR/reorganize.map`), one bucket per line:
 
 ```
 BUCKET|TITLE|GLOB|GLOB|...
@@ -87,11 +87,12 @@ Run from the repo root against your aconfmgr config dir:
 
 ```
 ./aconfmgr-prune      -o pruned      <config-dir>
-./aconfmgr-reorganize -m topics.map -o reorganized pruned
+./aconfmgr-reorganize -o reorganized pruned
 ```
 
-`topics.map` is your bucket map (see Stage 2). Use `--dry-run` on prune to see
-counts without writing. The directory to apply is `reorganized/`.
+The bucket map defaults to `pruned/reorganize.map` (see Stage 2); pass `-m MAPFILE`
+to point elsewhere. Use `--dry-run` on prune to see counts without writing. The
+directory to apply is `reorganized/`.
 
 ## Tests
 
