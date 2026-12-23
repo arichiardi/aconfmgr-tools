@@ -76,9 +76,9 @@ the dir is bad, and 3 if no `CopyFile`/`CopyFileTo` is found (refuses to
 delete). Use `--dry-run` to list without deleting.
 
 ```
-./aconfmgr-files-prune --dry-run <config-dir>
-./aconfmgr-files-prune          <config-dir>
 ./aconfmgr-files-prune .                # run inside the config dir
+./aconfmgr-files-prune           <config-dir>
+./aconfmgr-files-prune --dry-run <config-dir>
 ```
 
 ## Run
