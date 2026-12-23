@@ -22,7 +22,7 @@ Processes every `*.sh` file. A path directive
 `RemoveFile`, `SetFileProperty`) is dead when:
 
 - its path matches an `IgnorePath` pattern (aconfmgr never manages it), e.g.
-  the whole `/opt/*` tree and `/usr/local/bin/*`;
+  everything under an ignored directory;
 - it is superseded by a later directive for the same path (last one wins);
 - it is a `SetFileProperty` whose path is ignored, whose path ends in
   `RemoveFile` (props moot), or whose `(path,property)` pair is superseded.
@@ -42,18 +42,24 @@ topic files; its non-path-directive lines (packages, filters) stay in
 
 Run it after prune, so only surviving directives are moved.
 
-### Topic files
+### Bucket map
 
-| file | contents |
-|---|---|
-| `10-network.sh` | , , , , ,  |
-| `20-web.sh` |  |
-| `30-containers.sh` | ,  |
-| `40-media.sh` | , , ,  |
-| `50-llm.sh` | , , , , ,  |
-| `60-printing.sh` |  |
-| `70-security.sh` |  |
-| `90-misc.sh` | everything else |
+Bucketing is defined by a map file passed with `-m`, one bucket per line:
+
+```
+BUCKET|TITLE|GLOB|GLOB|...
+```
+
+Fields are `|` separated. Globs are shell patterns matched against the
+directive path; buckets are tried in order and the first match wins. A bucket
+with no globs is a catch-all, so put it last. A path that matches no bucket,
+with no catch-all, stays in `99-unsorted.sh`. Example:
+
+```
+10-network|Network|*dns*
+20-web|Web|*http*
+90-misc|Misc|*
+```
 
 aconfmgr sources `*.sh` in alphabetical order. Each path now has exactly one
 effective directive, so ordering across the topic files does not change
@@ -72,37 +78,31 @@ delete). Use `--dry-run` to list without deleting.
 ```
 ./aconfmgr-files-prune --dry-run <config-dir>
 ./aconfmgr-files-prune          <config-dir>
+./aconfmgr-files-prune .                # run inside the config dir
 ```
-
-## Result on the live config
-
-- Stage 1:  path directives in,  removed,  survive.
-- Stage 2:  path directives moved from `99-unsorted.sh` into topics.
-- Verified equivalent: the effective state per path (last create/remove plus
-  last property) is identical before and after, except for the ignored
-  `/opt/*` and `*` trees. Zero path directives were added.
 
 ## Run
 
+Run from the repo root against your aconfmgr config dir:
+
 ```
-cd <repo>
 ./aconfmgr-prune      -o pruned      <config-dir>
-./aconfmgr-reorganize -o reorganized pruned
+./aconfmgr-reorganize -m topics.map -o reorganized pruned
 ```
 
-Use `--dry-run` on prune to see counts without writing. The directory to apply
-is `reorganized/`.
+`topics.map` is your bucket map (see Stage 2). Use `--dry-run` on prune to see
+counts without writing. The directory to apply is `reorganized/`.
 
 ## Tests
 
 bashunit covers all three scripts in `tests/`. Prune/reorganize: superseded
 CopyFile/CreateLink, CopyFile and RemoveFile in both orders, superseded
 SetFileProperty, props on removed/ignored/absent paths, ignored subtrees,
-verbatim package/code preservation, topic bucketing, residual content, and
-copy-through. Files-prune: referenced vs unreferenced deletion, `CopyFileTo`
+verbatim package/code preservation, map-driven bucketing, residual content,
+and copy-through. Files-prune: referenced vs unreferenced deletion, `CopyFileTo`
 source, escaped space in a path, dry-run, missing `files/` (exit 2), no
 directives (exit 3), empty-dir cleanup, conditional reference, missing config
-dir (exit 2), and the all-referenced no-op. All 25 tests pass.
+dir (exit 2), and the all-referenced no-op. All 32 tests pass.
 
 ```
 ./lib/bashunit test tests/
@@ -117,18 +117,15 @@ request. The semantics relied on here come from the bundled docs:
 `RemoveFile PATH` removes an earlier-added file, and later rules win over
 earlier ones.
 
-## Apply on <host>
+## Apply the reorganized config
 
-The config lives on a read-only ZFS dataset. Replace all files with the stage
-2 output.
+Replace all files with the stage 2 output.
 
 ```
- zfs set readonly=off <zfs-dataset>
 cd <config-dir>
 cp <repo>/reorganized/*.sh .
- zfs set readonly=on <zfs-dataset>
 aconfmgr check
 ```
 
-`cp` overwrites `05`/`07`/`09`/`99-unsorted` and adds the topic files. Review
+`cp` overwrites the existing config files and adds the topic files. Review
 `aconfmgr check` and `aconfmgr diff` before trusting it.
