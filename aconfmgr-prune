@@ -1,0 +1,203 @@
+#!/usr/bin/env bash
+#
+# aconfmgr-prune - remove dead path directives from an aconfmgr config.
+#
+# This script ONLY trims. It does not reorganise or move anything; surviving
+# directives stay in their original file. Use aconfmgr-reorganize for that.
+#
+# It processes EVERY *.sh file in the config directory, walking directives in
+# source order the way aconfmgr sources them. aconfmgr builds an output tree:
+# a create adds a path and implicitly its parent directories; RemoveFile then
+# removes a path that must already exist. So:
+#   * a create is dropped when its path matches an IgnorePath pattern
+#   * a RemoveFile is dropped when it is orphaned (no earlier surviving create
+#     produced the path, directly or as a parent directory)
+#   * a SetFileProperty is dropped when its path is ignored, its path ends in
+#     RemoveFile (props moot), or its (path,property) is superseded
+# SetFileProperty on a path with no create directive is KEPT: aconfmgr may
+# still apply it to a package-owned file.
+#
+# Aconfmgr save-artifact comments ("# <date> - New/Extra/Unknown/Missing ...")
+# are stripped as noise. Everything else is preserved verbatim.
+#
+# Usage: aconfmgr-prune [-o OUTDIR] [--dry-run] CONFIG_DIR
+#
+set -euo pipefail
+
+output_dir=
+dry_run=no
+config_dir=
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -o|--outdir) output_dir="$2"; shift 2 ;;
+        --dry-run) dry_run=yes; shift ;;
+        -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+        *) config_dir="$1"; shift ;;
+    esac
+done
+
+[[ -z "$config_dir" ]] && { echo "error: CONFIG_DIR required" >&2; exit 2; }
+[[ ! -d "$config_dir" ]] && { echo "error: not a dir: $config_dir" >&2; exit 2; }
+[[ -z "$output_dir" ]] && output_dir="$config_dir-pruned"
+
+is_save_artifact_comment() {
+    [[ "$1" =~ ^#[[:space:]].*\ -\ (New|Extra|Unknown|Missing) ]]
+}
+
+# aconfmgr directives
+copy_file=CopyFile
+copy_file_to=CopyFileTo
+create_link=CreateLink
+create_dir=CreateDir
+create_file=CreateFile
+remove_file=RemoveFile
+set_file_property=SetFileProperty
+ignore_path=IgnorePath
+
+create_remove_directives=( "$copy_file" "$copy_file_to" "$create_link" "$create_dir" "$create_file" "$remove_file" )
+prop_directives=( "$set_file_property" )
+
+is_one_of() { # is_one_of ITEM CANDIDATE...
+    local item="$1"; shift
+    local candidate
+    for candidate in "$@"; do [[ "$item" == "$candidate" ]] && return 0; done
+    return 1
+}
+is_path_directive() { is_one_of "$1" "${create_remove_directives[@]}" "${prop_directives[@]}"; }
+is_create_remove()  { is_one_of "$1" "${create_remove_directives[@]}"; }
+
+# collect every line in source order, plus the IgnorePath patterns
+ignore_patterns=()
+declare -a source_order=()
+# parallel arrays, one entry per parsed line, in the order aconfmgr reads them
+declare -a line_file=()
+declare -a line_text=()
+declare -a line_is_path_directive=()
+declare -a line_directive=()
+declare -a line_path=()
+declare -a line_property=()
+
+while IFS= read -r config_file; do
+    file_name="$(basename "$config_file")"
+    source_order+=("$file_name")
+    while IFS= read -r raw_line; do
+        line_file+=("$file_name")
+        line_text+=("$raw_line")
+        cur=$(( ${#line_file[@]} - 1 ))
+        read -ra fields <<< "$raw_line"
+        directive_cmd="${fields[0]:-}"
+
+        # gather IgnorePath patterns
+        if [[ "$directive_cmd" == "$ignore_path" ]]; then
+            pattern="${fields[1]:-}"
+            pattern="${pattern#\'}"; pattern="${pattern%\'}"
+            [[ -n "$pattern" ]] && ignore_patterns+=("$pattern")
+        fi
+
+        if is_path_directive "$directive_cmd"; then
+            line_is_path_directive+=(1); line_directive+=("$directive_cmd"); line_property+=("")
+            case "$directive_cmd" in
+                "$copy_file_to")     line_path+=("${fields[3]}") ;;
+                "$set_file_property") line_path+=("${fields[1]}"); line_property[$cur]="${fields[2]}" ;;
+                *)               line_path+=("${fields[1]}") ;;
+            esac
+        else
+            line_is_path_directive+=(0); line_directive+=(""); line_path+=("")
+        fi
+    done < "$config_file"
+done < <(find "$config_dir" -maxdepth 1 -name '*.sh' | sort)
+
+is_ignored() {
+    local path="$1" pattern
+    for pattern in "${ignore_patterns[@]}"; do
+        # shellcheck disable=SC2053
+        [[ "$path" == $pattern ]] && return 0
+    done
+    return 1
+}
+
+# mark a created path and all its parent directories as present in the output
+mark_produced() {
+    local p="$1" d
+    produced_paths["$p"]=1
+    d="$p"
+    while [[ "$d" == */* ]]; do
+        d="${d%/*}"
+        [[ -z "$d" ]] && break
+        produced_paths["$d"]=1
+    done
+}
+
+# pass 1: last create/remove per path, last prop per (path,property)
+declare -A last_directive_idx=() effective_directive=() last_prop_idx=()
+for ((idx=0; idx<${#line_file[@]}; idx++)); do
+    [[ "${line_is_path_directive[$idx]}" == 1 ]] || continue
+    if is_create_remove "${line_directive[$idx]}"; then
+        last_directive_idx["${line_path[$idx]}"]=$idx
+        effective_directive["${line_path[$idx]}"]="${line_directive[$idx]}"
+    elif is_one_of "${line_directive[$idx]}" "${prop_directives[@]}"; then
+        last_prop_idx["${line_path[$idx]}|${line_property[$idx]}"]=$idx
+    fi
+done
+
+# pass 2: mark dead, accumulate survivors per file. produced_paths tracks the
+# paths present in the output tree as we walk in source order: a surviving
+# create adds its path and, implicitly, every parent directory.
+declare -A produced_paths=()
+declare -A file_kept=()
+removed_count=0 total_pd=0
+for ((idx=0; idx<${#line_file[@]}; idx++)); do
+    text="${line_text[$idx]}"
+    # strip save-artifact comments
+    if [[ "${line_is_path_directive[$idx]}" == 0 ]] && is_save_artifact_comment "$text"; then
+        continue
+    fi
+    [[ "${line_is_path_directive[$idx]}" == 1 ]] || { file_kept["${line_file[$idx]}"]+="$text"$'\n'; continue; }
+
+    total_pd=$((total_pd + 1))
+    directive="${line_directive[$idx]}"; path="${line_path[$idx]}"
+    dead=no
+    if [[ "$directive" == "$remove_file" ]]; then
+        # RemoveFile needs the path to already exist in the output; an
+        # orphaned remove (nothing produced it earlier) is dead.
+        [[ -n "${produced_paths[$path]:-}" ]] || dead=yes
+    elif is_create_remove "$directive"; then
+        # a create: drop if ignored, else record the path and its parents
+        if is_ignored "$path"; then dead=yes; else mark_produced "$path"; fi
+    elif is_one_of "$directive" "${prop_directives[@]}"; then
+        if is_ignored "$path"; then dead=yes
+        elif [[ "${effective_directive[$path]:-}" == "$remove_file" ]]; then dead=yes
+        elif [[ ${last_prop_idx[$path"|${line_property[$idx]}"]} -ne $idx ]]; then dead=yes
+        fi
+    fi
+    if [[ "$dead" == yes ]]; then
+        removed_count=$((removed_count + 1))
+        continue
+    fi
+    file_kept["${line_file[$idx]}"]+="$text"$'\n'
+done
+
+# report + write
+echo "config:   $config_dir"
+echo "outdir:   $output_dir"
+echo "files scanned: ${#source_order[@]}"
+echo "path directives in:        $total_pd"
+echo "path directives removed:   $removed_count"
+echo "path directives surviving: $((total_pd - removed_count))"
+echo "ignores loaded: ${#ignore_patterns[@]}"
+echo
+[[ "$dry_run" == yes ]] && exit 0
+
+mkdir -p "$output_dir"
+for file_name in "${source_order[@]}"; do
+    content="${file_kept[$file_name]:-}"
+    # strip leading and trailing blank lines
+    content="$(printf '%s' "$content" | sed -e '/./,$!d' -e ':a' -e '/^\n*$/{$d;N;ba' -e '}')"
+    {
+        echo "# pruned by aconfmgr-prune. Dead directives removed; structure preserved."
+        echo
+        printf '%s\n' "$content"
+    } > "$output_dir/$file_name"
+done
+echo "wrote pruned files to $output_dir"

@@ -1,0 +1,10 @@
+# Editor backups, autosaves, and lock files
+*~
+.#*
+\#*\#
+
+# OS files
+.DS_Store
+
+# bashunit binary (fetched locally, not committed)
+lib/

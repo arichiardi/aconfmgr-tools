@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+#
+# aconfmgr-files-prune - delete files/ entries that no directive references.
+#
+# aconfmgr marks a files/ entry as used only inside CopyFileTo (CopyFile
+# delegates to it), keyed by the source path in field 1. No other directive
+# reads files/: CreateFile makes an empty file, CreateLink makes a symlink,
+# GetPackageOriginalFile extracts from a package. So a files/ entry is used
+# iff its path appears as field 1 of a CopyFile or CopyFileTo directive.
+#
+# This is conservative: a directive inside a conditional counts as used even
+# if it would not run on this host, so conditionally-referenced files are kept.
+#
+# Usage: aconfmgr-files-prune [--dry-run] CONFIG_DIR
+#
+set -euo pipefail
+
+dry_run=no
+config_dir=
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --dry-run) dry_run=yes; shift ;;
+        -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+        *) config_dir="$1"; shift ;;
+    esac
+done
+[[ -z "$config_dir" ]] && { echo "error: CONFIG_DIR required" >&2; exit 2; }
+[[ ! -d "$config_dir" ]] && { echo "error: not a dir: $config_dir" >&2; exit 2; }
+config_dir="${config_dir%/}"
+files_dir="$config_dir/files"
+[[ -d "$files_dir" ]] || { echo "error: no files/ under $config_dir" >&2; exit 2; }
+
+copy_file=CopyFile
+copy_file_to=CopyFileTo
+
+# collect used files: field 1 of every CopyFile / CopyFileTo line
+declare -A used_files=()
+while IFS= read -r config_file; do
+    while IFS= read -r raw_line; do
+        # only CopyFile / CopyFileTo lines matter; skipping the rest keeps
+        # read away from backslash-continued lines that would make it fail.
+        [[ "$raw_line" =~ ^[[:space:]]*($copy_file_to|$copy_file)([[:space:]]|$) ]] || continue
+        # no -r: aconfmgr escapes spaces in paths with a backslash, and read
+        # must treat \ as an escape so "Denon\ AVR.xml" stays one field.
+        read -a fields <<< "$raw_line"
+        case "${fields[0]:-}" in
+            "$copy_file"|"$copy_file_to")
+                [[ -n "${fields[1]:-}" ]] && used_files["${fields[1]}"]=1 ;;
+        esac
+    done < "$config_file"
+done < <(find "$config_dir" -maxdepth 1 -name '*.sh' | sort)
+
+# an empty used set means parsing failed; refuse to delete everything
+if [[ ${#used_files[@]} -eq 0 ]]; then
+    echo "error: no CopyFile/CopyFileTo directives found; refusing to delete" >&2
+    exit 3
+fi
+
+# find files/ entries whose path is not used
+declare -a unused_files=()
+while IFS= read -r -d '' file; do
+    relpath="${file#"$files_dir"}"
+    [[ -n "${used_files[$relpath]:-}" ]] || unused_files+=("$file")
+done < <(find "$files_dir" -type f -print0)
+
+echo "config:        $config_dir"
+echo "used paths:    ${#used_files[@]}"
+echo "files on disk: $(find "$files_dir" -type f | wc -l)"
+echo "unused:        ${#unused_files[@]}"
+echo
+
+if [[ ${#unused_files[@]} -eq 0 ]]; then
+    echo "nothing to delete"
+    exit 0
+fi
+
+if [[ "$dry_run" == yes ]]; then
+    printf '%s\n' "${unused_files[@]}"
+    exit 0
+fi
+
+for file in "${unused_files[@]}"; do
+    rm -- "$file"
+done
+# drop directories left empty under files/
+find "$files_dir" -mindepth 1 -type d -empty -delete
+echo "deleted ${#unused_files[@]} unused files from $files_dir"
